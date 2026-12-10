@@ -26,6 +26,11 @@ function Avatar({ g, size = 48 }) {
     : <div className="avatar ph" style={{ width: size, height: size }}>🍻</div>
 }
 
+function debounce(fn, ms = 400) {
+  let t
+  return () => { clearTimeout(t); t = setTimeout(fn, ms) }
+}
+
 function minsAgo(ts) {
   const m = Math.floor((Date.now() - new Date(ts).getTime()) / 60000)
   return m < 2 ? null : `${m} min ago`
@@ -38,7 +43,8 @@ export default function App() {
   const [error, setError] = useState('')
 
   const loadGroup = useCallback(async () => {
-    const { data: gid } = await supabase.rpc('my_group_id')
+    const { data: gid, error } = await supabase.rpc('my_group_id')
+    if (error) throw error // don't fall through to "create a group" on a bad connection
     if (!gid) return setGroup(null)
     const { data } = await supabase.from('groups').select('*').eq('id', gid).maybeSingle()
     setGroup(data)
@@ -82,7 +88,7 @@ export default function App() {
     const ch = supabase.channel('mine-' + groupId)
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'groups', filter: `id=eq.${groupId}` },
         p => setGroup(p.new))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'group_members' }, loadMembers)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'group_members', filter: `group_id=eq.${groupId}` }, loadMembers)
       .subscribe()
     return () => { supabase.removeChannel(ch) }
   }, [groupId])
@@ -141,7 +147,7 @@ function Onboard({ onDone }) {
       {mode === 'join' ? (
         <form className="card stack" onSubmit={join}>
           <label>Invite code from your friend
-            <input value={code} onChange={e => setCode(e.target.value.toUpperCase())} placeholder="K7Q2MX" maxLength={6} required className="code-input" />
+            <input value={code} onChange={e => setCode(e.target.value.toUpperCase())} placeholder="K7Q2MX9A" maxLength={8} required className="code-input" />
           </label>
           {err && <p className="error">{err}</p>}
           <button className="primary" disabled={busy || !me.trim()}>{busy ? 'Joining…' : 'Join group'}</button>
@@ -175,7 +181,9 @@ function CreateGroup({ me, onDone }) {
       .select()
       .single()
     if (error) { setBusy(false); return setErr(error.message) }
-    const j = await supabase.rpc('join_group', { join_code: data.code, display_name: me.trim() })
+    const inv = await supabase.from('group_invites').select('code').eq('group_id', data.id).single()
+    if (inv.error) { setBusy(false); return setErr(inv.error.message) }
+    const j = await supabase.rpc('join_group', { join_code: inv.data.code, display_name: me.trim() })
     setBusy(false)
     if (j.error) return setErr(j.error.message)
     onDone(data)
@@ -206,19 +214,24 @@ function CreateGroup({ me, onDone }) {
 
 function InviteCard({ group, members }) {
   const [copied, setCopied] = useState(false)
-  const link = `${location.origin}/?join=${group.code}`
+  const [code, setCode] = useState(null)
+  useEffect(() => {
+    supabase.from('group_invites').select('code').eq('group_id', group.id).maybeSingle()
+      .then(({ data }) => setCode(data?.code || null))
+  }, [group.id])
+  const link = `${location.origin}/?join=${code}`
   async function share() {
     const text = `Join my group "${group.name}" on Pocha: ${link}`
     if (navigator.share) { try { await navigator.share({ text }) } catch { /* cancelled */ } return }
     await navigator.clipboard.writeText(text)
     setCopied(true); setTimeout(() => setCopied(false), 1500)
   }
-  if (!group.code) return null
+  if (!code) return null
   return (
     <div className="card invite">
       <div>
         <div className="muted small">Invite code</div>
-        <div className="code">{group.code}</div>
+        <div className="code">{code}</div>
         <div className="muted small">{members.map(m => m.display_name).join(', ') || 'Just you so far'}</div>
       </div>
       <button onClick={share}>{copied ? 'Copied!' : 'Invite friends'}</button>
@@ -255,6 +268,7 @@ function CheckIn({ group, members, onDone }) {
           setMsg("We couldn't find a bar near you. Pick one below.")
           return
         }
+        await supabase.from('groups').update({ is_available: true }).eq('id', group.id)
         onDone()
       },
       () => {
@@ -266,9 +280,18 @@ function CheckIn({ group, members, onDone }) {
   }
 
   async function pick(venueId) {
-    await supabase.from('groups').update({ venue_id: venueId, checked_in_at: new Date().toISOString() }).eq('id', group.id)
+    await supabase.from('groups')
+      .update({ venue_id: venueId, checked_in_at: new Date().toISOString(), is_available: true }).eq('id', group.id)
     onDone()
   }
+
+  // Demo shortcut: ?at=blender checks straight into the matching venue (no GPS)
+  const at = new URLSearchParams(location.search).get('at')
+  useEffect(() => {
+    if (!at || venues.length === 0) return
+    const v = venues.find(x => x.name.toLowerCase().includes(at.toLowerCase()))
+    if (v) pick(v.id)
+  }, [at, venues])
 
   return (
     <div className="stack">
@@ -312,13 +335,17 @@ function Venue({ group, members, setGroup, onOpenChat }) {
     supabase.from('venues').select('*').eq('id', group.venue_id).single().then(({ data }) => setVenue(data))
     loadOthers()
     loadPings()
+    const others = debounce(loadOthers), pingsD = debounce(loadPings)
     const ch = supabase
       .channel('venue-' + group.id)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'groups' }, loadOthers)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'pings' }, loadPings)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'groups', filter: `venue_id=eq.${group.venue_id}` }, others)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'pings' }, pingsD) // RLS: only my pings arrive
       .subscribe()
-    const t = setInterval(loadOthers, 60000) // drop groups that went quiet
-    return () => { supabase.removeChannel(ch); clearInterval(t) }
+    const t = setInterval(loadOthers, 60000) // drop groups that went quiet / checked out
+    // Phones drop the live connection when locked: catch up on unlock
+    const onVis = () => { if (document.visibilityState === 'visible') { loadOthers(); loadPings() } }
+    document.addEventListener('visibilitychange', onVis)
+    return () => { supabase.removeChannel(ch); clearInterval(t); document.removeEventListener('visibilitychange', onVis) }
   }, [group.venue_id, group.id, loadOthers, loadPings])
 
   async function changePhoto(e) {
@@ -352,9 +379,13 @@ function Venue({ group, members, setGroup, onOpenChat }) {
 
   const incoming = pings.filter(p => p.to_group === group.id && p.status === 'pending')
   const matches = pings.filter(p => p.status === 'accepted')
-  const sentTo = Object.fromEntries(
-    pings.filter(p => p.from_group === group.id).map(p => [p.to_group, p])
-  )
+  // Best relationship with each other group: accepted (either direction) > my newest pending
+  const sentTo = {}
+  for (const p of [...pings].reverse()) { // oldest → newest, so newer overwrite older
+    const other = p.from_group === group.id ? p.to_group : p.from_group
+    if (p.status === 'accepted') sentTo[other] = p
+    else if (p.from_group === group.id && sentTo[other]?.status !== 'accepted') sentTo[other] = p
+  }
 
   return (
     <div className="stack">
@@ -481,15 +512,18 @@ function Chat({ group, ping, onBack }) {
   const other = ping.from_group === group.id ? ping.to_g : ping.from_g
 
   useEffect(() => {
-    supabase.from('messages').select('*').eq('ping_id', ping.id).order('created_at')
+    const load = () => supabase.from('messages').select('*').eq('ping_id', ping.id).order('created_at')
       .then(({ data }) => setMessages(data || []))
+    load()
+    const onVis = () => { if (document.visibilityState === 'visible') load() }
+    document.addEventListener('visibilitychange', onVis)
     const ch = supabase
       .channel('chat-' + ping.id)
       .on('postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'messages', filter: `ping_id=eq.${ping.id}` },
         payload => setMessages(m => (m.some(x => x.id === payload.new.id) ? m : [...m, payload.new])))
       .subscribe()
-    return () => { supabase.removeChannel(ch) }
+    return () => { supabase.removeChannel(ch); document.removeEventListener('visibilitychange', onVis) }
   }, [ping.id])
 
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }) }, [messages])
@@ -499,8 +533,9 @@ function Chat({ group, ping, onBack }) {
     const text = body.trim()
     if (!text) return
     setBody('')
-    const { data } = await supabase.from('messages')
+    const { data, error } = await supabase.from('messages')
       .insert({ ping_id: ping.id, sender_group: group.id, body: text }).select().single()
+    if (error) { setBody(text); return }
     if (data) setMessages(m => (m.some(x => x.id === data.id) ? m : [...m, data]))
   }
 
