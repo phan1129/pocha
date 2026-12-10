@@ -137,3 +137,24 @@ button.link { border: none; background: none; color: var(--muted); padding: 8px;
 .invite { display: flex; justify-content: space-between; align-items: center; gap: 12px; background: #fff7d6; border-color: #ffe58a; }
 .code { font-size: 1.6rem; font-weight: 700; letter-spacing: .12em; }
 .code-input { font-family: ui-monospace, Menlo, monospace; letter-spacing: .25em; text-transform: uppercase; font-size: 1.3rem; text-align: center; }
+
+/* People: faces, sheets, Messenger-style chat */
+.face { border-radius: 50%; object-fit: cover; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; color: #fff; font-weight: 700; }
+.face.ring { border: 2.5px solid #fff; box-shadow: 0 2px 6px rgba(0,0,0,.12); }
+.bubbles .face + .face { margin-left: -10px; }
+.people-btn { background: none; border: none; padding: 0; display: flex; align-items: center; gap: 0; text-align: left; font-weight: 500; }
+.people-btn .muted { margin-left: 10px; }
+.bubbles .muted { margin-left: 10px; }
+.me-pick { flex-direction: column; align-items: center; gap: 8px; cursor: pointer; color: var(--purple); font-weight: 700; }
+.me-face { cursor: pointer; display: inline-flex; }
+.people-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; max-height: 55dvh; overflow-y: auto; }
+.person { border-radius: 20px; overflow: hidden; background: #faf8f5; border: 1px solid var(--line); }
+.person img, .person-ph { width: 100%; aspect-ratio: 3 / 4; object-fit: cover; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 2.5rem; font-weight: 700; font-family: 'Fraunces', Georgia, serif; }
+.person-name { padding: 8px 12px; font-weight: 700; }
+.msg-row { display: flex; align-items: flex-end; gap: 8px; }
+.msg-row.mine { justify-content: flex-end; }
+.msg-col { display: flex; flex-direction: column; max-width: 75%; }
+.msg-row.mine .msg-col { align-items: flex-end; }
+.msg-col .bubble { max-width: 100%; }
+.sender { font-size: .75rem; color: var(--muted); margin: 6px 0 3px 6px; font-weight: 500; }
+.bubble.friend { align-self: flex-start; background: #f3edff; border: 1px solid #e4d7ff; border-bottom-left-radius: 6px; }

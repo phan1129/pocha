@@ -26,6 +26,19 @@ function Avatar({ g, size = 48 }) {
     : <div className="avatar ph" style={{ width: size, height: size }}>🍻</div>
 }
 
+// Current person's user id (set once at startup, before any screen renders)
+let ME = null
+
+// venue_groups returns names (old) or {name, photo_url} (new): accept both
+const normMembers = ms => (ms || []).map(m => (typeof m === 'string' ? { name: m } : m))
+
+function Face({ name, photo, size = 28, i = 0, ring }) {
+  const style = { width: size, height: size, fontSize: size * 0.42 }
+  return photo
+    ? <img className={'face' + (ring ? ' ring' : '')} src={photo} alt={name || ''} style={style} />
+    : <span className={'face grad-' + (i % 4) + (ring ? ' ring' : '')} style={style}>{(name || '?')[0]?.toUpperCase()}</span>
+}
+
 function debounce(fn, ms = 400) {
   let t
   return () => { clearTimeout(t); t = setTimeout(fn, ms) }
@@ -58,6 +71,8 @@ export default function App() {
           const { error } = await supabase.auth.signInAnonymously()
           if (error) throw error
         }
+        const { data: { session: s } } = await supabase.auth.getSession()
+        ME = s?.user?.id || null
         await loadGroup()
       } catch (e) {
         setError(e.message)
@@ -82,7 +97,7 @@ export default function App() {
   const [members, setMembers] = useState([])
   useEffect(() => {
     if (!groupId) return
-    const loadMembers = () => supabase.from('group_members').select('display_name,user_id')
+    const loadMembers = () => supabase.from('group_members').select('*')
       .eq('group_id', groupId).order('joined_at').then(({ data }) => setMembers(data || []))
     loadMembers()
     const ch = supabase.channel('mine-' + groupId)
@@ -119,13 +134,23 @@ function Onboard({ onDone }) {
   const [code, setCode] = useState(new URLSearchParams(location.search).get('join') || '')
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
+  const [myFile, setMyFile] = useState(null)
   useEffect(() => { if (code) setMode('join') }, [])
+
+  // Upload my personal photo (if picked) → params for join_group
+  async function joinParams(join_code) {
+    const params = { join_code, display_name: me.trim() }
+    if (myFile) params.photo_url = await uploadPhoto(myFile)
+    return params
+  }
   useEffect(() => { localStorage.setItem('pocha_name', me) }, [me])
 
   async function join(e) {
     e.preventDefault()
     setBusy(true); setErr('')
-    const { data, error } = await supabase.rpc('join_group', { join_code: code, display_name: me.trim() })
+    let params
+    try { params = await joinParams(code) } catch (e2) { setBusy(false); return setErr('Photo upload failed: ' + e2.message) }
+    const { data, error } = await supabase.rpc('join_group', params)
     setBusy(false)
     if (error) return setErr(error.message)
     history.replaceState(null, '', location.pathname)
@@ -136,6 +161,13 @@ function Onboard({ onDone }) {
     <div className="stack">
       <div className="card stack">
         <h1>Who's out tonight?</h1>
+        <label className="me-pick">
+          {myFile
+            ? <img className="face ring" src={URL.createObjectURL(myFile)} alt="" style={{ width: 84, height: 84 }} />
+            : <span className="face grad-1 ring" style={{ width: 84, height: 84, fontSize: 30 }}>🤳</span>}
+          <span>{myFile ? 'Looking good ✨ tap to change' : 'Add your photo'}</span>
+          <input type="file" accept="image/*" hidden onChange={e => setMyFile(e.target.files?.[0] || null)} />
+        </label>
         <label>Your name
           <input value={me} onChange={e => setMe(e.target.value)} placeholder="Patrick" maxLength={30} required />
         </label>
@@ -153,13 +185,13 @@ function Onboard({ onDone }) {
           <button className="primary" disabled={busy || !me.trim()}>{busy ? 'Joining…' : 'Join group'}</button>
         </form>
       ) : (
-        <CreateGroup me={me} onDone={onDone} />
+        <CreateGroup me={me} joinParams={joinParams} onDone={onDone} />
       )}
     </div>
   )
 }
 
-function CreateGroup({ me, onDone }) {
+function CreateGroup({ me, joinParams, onDone }) {
   const [name, setName] = useState('')
   const [size, setSize] = useState(3)
   const [vibe, setVibe] = useState('')
@@ -183,7 +215,9 @@ function CreateGroup({ me, onDone }) {
     if (error) { setBusy(false); return setErr(error.message) }
     const inv = await supabase.from('group_invites').select('code').eq('group_id', data.id).single()
     if (inv.error) { setBusy(false); return setErr(inv.error.message) }
-    const j = await supabase.rpc('join_group', { join_code: inv.data.code, display_name: me.trim() })
+    let params
+    try { params = await joinParams(inv.data.code) } catch (e2) { setBusy(false); return setErr('Photo upload failed: ' + e2.message) }
+    const j = await supabase.rpc('join_group', params)
     setBusy(false)
     if (j.error) return setErr(j.error.message)
     onDone(data)
@@ -203,7 +237,7 @@ function CreateGroup({ me, onDone }) {
       </label>
       <label className="photo-pick">
         {file ? <img className="avatar" src={URL.createObjectURL(file)} alt="" style={{ width: 64, height: 64 }} /> : <div className="avatar ph" style={{ width: 64, height: 64 }}>📸</div>}
-        <span>{file ? 'Change group photo' : 'Add a group photo (helps others find you)'}</span>
+        <span>{file ? 'Change group photo' : 'Group photo (optional)'}</span>
         <input type="file" accept="image/*" hidden onChange={e => setFile(e.target.files?.[0] || null)} />
       </label>
       {err && <p className="error">{err}</p>}
@@ -220,6 +254,17 @@ function InviteCard({ group, members }) {
       .then(({ data }) => setCode(data?.code || null))
   }, [group.id])
   const link = `${location.origin}/?join=${code}`
+  const [photoErr, setPhotoErr] = useState('')
+  async function changeMine(e) {
+    const f = e.target.files?.[0]
+    if (!f) return
+    setPhotoErr('')
+    try {
+      const url = await uploadPhoto(f)
+      const { error } = await supabase.rpc('set_my_photo', { photo_url: url })
+      if (error) throw error
+    } catch (err) { setPhotoErr("Couldn't update your photo") }
+  }
   async function share() {
     const text = `Join my group "${group.name}" on Pocha: ${link}`
     if (navigator.share) { try { await navigator.share({ text }) } catch { /* cancelled */ } return }
@@ -232,7 +277,16 @@ function InviteCard({ group, members }) {
       <div>
         <div className="muted small">Invite code</div>
         <div className="code">{code}</div>
-        <div className="muted small">{members.map(m => m.display_name).join(', ') || 'Just you so far'}</div>
+        <div className="bubbles" style={{ marginTop: 6 }}>
+          {members.map((m, k) => m.user_id === ME ? (
+            <label key={m.user_id} className="me-face" title="Change your photo">
+              <Face name={m.display_name} photo={m.photo_url} size={34} i={k} ring />
+              <input type="file" accept="image/*" hidden onChange={changeMine} />
+            </label>
+          ) : <Face key={m.user_id} name={m.display_name} photo={m.photo_url} size={34} i={k} ring />)}
+          <span className="muted small">{members.map(m => m.user_id === ME ? 'You' : m.display_name).join(', ') || 'Just you so far'}</span>
+        </div>
+        {photoErr && <div className="error small">{photoErr}</div>}
       </div>
       <button onClick={share}>{copied ? 'Copied!' : 'Invite friends'}</button>
     </div>
@@ -320,6 +374,7 @@ function Venue({ group, members, setGroup, onOpenChat }) {
   const [others, setOthers] = useState([])
   const [pings, setPings] = useState([])
   const [pingTarget, setPingTarget] = useState(null)
+  const [peopleOf, setPeopleOf] = useState(null)
 
   const loadOthers = useCallback(async () => {
     const { data } = await supabase.rpc('venue_groups', { v: group.venue_id })
@@ -452,11 +507,11 @@ function Venue({ group, members, setGroup, onOpenChat }) {
             <div className="profile-body">
               <div className="profile-name">{g.name} <span className="size-pill">{g.size} ppl</span></div>
               {g.vibe && <div className="vibe">“{g.vibe}”</div>}
-              {g.members?.length > 0 && (
-                <div className="bubbles">
-                  {g.members.slice(0, 5).map((m, k) => <span key={k} className={'bubble-av grad-' + ((i + k) % 4)}>{m[0]?.toUpperCase()}</span>)}
-                  <span className="muted small">{g.members.join(', ')}</span>
-                </div>
+              {normMembers(g.members).length > 0 && (
+                <button className="bubbles people-btn" onClick={() => setPeopleOf(g)}>
+                  {normMembers(g.members).slice(0, 5).map((m, k) => <Face key={k} name={m.name} photo={m.photo_url} size={34} i={i + k} ring />)}
+                  <span className="muted small">{normMembers(g.members).map(m => m.name).join(', ')} ›</span>
+                </button>
               )}
               {sent?.status === 'accepted' ? (
                 <button className="primary wide" onClick={() => onOpenChat(sent)}>💬 Open chat</button>
@@ -471,6 +526,23 @@ function Venue({ group, members, setGroup, onOpenChat }) {
       })}
 
       <button className="link" onClick={checkOut}>Check out</button>
+
+      {peopleOf && (
+        <div className="sheet-bg" onClick={() => setPeopleOf(null)}>
+          <div className="sheet stack" onClick={e => e.stopPropagation()}>
+            <h2>{peopleOf.name}</h2>
+            <div className="people-grid">
+              {normMembers(peopleOf.members).map((m, k) => (
+                <div key={k} className="person">
+                  {m.photo_url ? <img src={m.photo_url} alt="" /> : <div className={'person-ph grad-' + (k % 4)}>{(m.name || '?')[0]?.toUpperCase()}</div>}
+                  <div className="person-name">{m.name}</div>
+                </div>
+              ))}
+            </div>
+            <button className="primary wide" onClick={() => { setPingTarget(peopleOf); setPeopleOf(null) }}>👋 Send a ping</button>
+          </div>
+        </div>
+      )}
 
       {pingTarget && (
         <PingSheet group={group} target={pingTarget} onClose={() => { setPingTarget(null); loadPings() }} />
@@ -518,6 +590,11 @@ function Chat({ group, ping, onBack }) {
   const [body, setBody] = useState('')
   const endRef = useRef(null)
   const other = ping.from_group === group.id ? ping.to_g : ping.from_g
+  const [people, setPeople] = useState({})
+  useEffect(() => {
+    supabase.from('group_members').select('*').in('group_id', [ping.from_group, ping.to_group])
+      .then(({ data }) => setPeople(Object.fromEntries((data || []).map(m => [m.user_id, m]))))
+  }, [ping.from_group, ping.to_group])
 
   useEffect(() => {
     const load = () => supabase.from('messages').select('*').eq('ping_id', ping.id).order('created_at')
@@ -556,9 +633,24 @@ function Chat({ group, ping, onBack }) {
       </div>
       <div className="chat-body">
         {messages.length === 0 && <p className="muted center">You matched! Say where you're sitting 👋</p>}
-        {messages.map(m => (
-          <div key={m.id} className={'bubble ' + (m.sender_group === group.id ? 'mine' : 'theirs')}>{m.body}</div>
-        ))}
+        {messages.map((m, idx) => {
+          // Older messages have no sender_user: fall back to the group
+          const mine = m.sender_user ? m.sender_user === ME : m.sender_group === group.id
+          const friend = !mine && m.sender_group === group.id
+          const person = people[m.sender_user]
+          const name = person?.display_name || (m.sender_group === group.id ? group.name : other?.name)
+          const prev = messages[idx - 1]
+          const newSender = !prev || prev.sender_user !== m.sender_user || prev.sender_group !== m.sender_group
+          return (
+            <div key={m.id} className={'msg-row' + (mine ? ' mine' : '')}>
+              {!mine && (newSender ? <Face name={name} photo={person?.photo_url} size={30} i={friend ? 1 : 0} /> : <span style={{ width: 30, flexShrink: 0 }} />)}
+              <div className="msg-col">
+                {!mine && newSender && <div className="sender">{name}{friend ? ' · your group' : ''}</div>}
+                <div className={'bubble ' + (mine ? 'mine' : friend ? 'friend' : 'theirs')}>{m.body}</div>
+              </div>
+            </div>
+          )
+        })}
         <div ref={endRef} />
       </div>
       <form className="chat-input" onSubmit={send}>
