@@ -38,8 +38,9 @@ export default function App() {
   const [error, setError] = useState('')
 
   const loadGroup = useCallback(async () => {
-    const { data: { user } } = await supabase.auth.getUser()
-    const { data } = await supabase.from('groups').select('*').eq('owner_id', user.id).maybeSingle()
+    const { data: gid } = await supabase.rpc('my_group_id')
+    if (!gid) return setGroup(null)
+    const { data } = await supabase.from('groups').select('*').eq('id', gid).maybeSingle()
     setGroup(data)
   }, [])
 
@@ -71,13 +72,28 @@ export default function App() {
     return () => { clearInterval(t); document.removeEventListener('visibilitychange', beat) }
   }, [groupId])
 
+  // Keep my group in sync when a friend in the group checks in, toggles, or changes the photo
+  const [members, setMembers] = useState([])
+  useEffect(() => {
+    if (!groupId) return
+    const loadMembers = () => supabase.from('group_members').select('display_name,user_id')
+      .eq('group_id', groupId).order('joined_at').then(({ data }) => setMembers(data || []))
+    loadMembers()
+    const ch = supabase.channel('mine-' + groupId)
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'groups', filter: `id=eq.${groupId}` },
+        p => setGroup(p.new))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'group_members' }, loadMembers)
+      .subscribe()
+    return () => { supabase.removeChannel(ch) }
+  }, [groupId])
+
   let screen
   if (loading) screen = <p className="center muted">Loading…</p>
   else if (error) screen = <p className="center error">{error}</p>
-  else if (!group) screen = <CreateGroup onDone={setGroup} />
-  else if (!group.venue_id) screen = <CheckIn group={group} onDone={loadGroup} />
+  else if (!group) screen = <Onboard onDone={setGroup} />
+  else if (!group.venue_id) screen = <CheckIn group={group} members={members} onDone={loadGroup} />
   else if (chatPing) screen = <Chat group={group} ping={chatPing} onBack={() => setChatPing(null)} />
-  else screen = <Venue group={group} setGroup={setGroup} onOpenChat={setChatPing} />
+  else screen = <Venue group={group} members={members} setGroup={setGroup} onOpenChat={setChatPing} />
 
   return (
     <div className="app">
@@ -90,8 +106,54 @@ export default function App() {
   )
 }
 
-/* ① Create group — FR-1..3 */
-function CreateGroup({ onDone }) {
+/* ① Onboard — your name, then create a group or join one with a code */
+function Onboard({ onDone }) {
+  const [mode, setMode] = useState('create')
+  const [me, setMe] = useState(localStorage.getItem('pocha_name') || '')
+  const [code, setCode] = useState(new URLSearchParams(location.search).get('join') || '')
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+  useEffect(() => { if (code) setMode('join') }, [])
+  useEffect(() => { localStorage.setItem('pocha_name', me) }, [me])
+
+  async function join(e) {
+    e.preventDefault()
+    setBusy(true); setErr('')
+    const { data, error } = await supabase.rpc('join_group', { join_code: code, display_name: me.trim() })
+    setBusy(false)
+    if (error) return setErr(error.message)
+    history.replaceState(null, '', location.pathname)
+    onDone(data)
+  }
+
+  return (
+    <div className="stack">
+      <div className="card stack">
+        <h1>Who's out tonight?</h1>
+        <label>Your name
+          <input value={me} onChange={e => setMe(e.target.value)} placeholder="Patrick" maxLength={30} required />
+        </label>
+        <div className="tabs">
+          <button className={mode === 'create' ? 'on' : ''} onClick={() => setMode('create')}>Create a group</button>
+          <button className={mode === 'join' ? 'on' : ''} onClick={() => setMode('join')}>Join with code</button>
+        </div>
+      </div>
+      {mode === 'join' ? (
+        <form className="card stack" onSubmit={join}>
+          <label>Invite code from your friend
+            <input value={code} onChange={e => setCode(e.target.value.toUpperCase())} placeholder="K7Q2MX" maxLength={6} required className="code-input" />
+          </label>
+          {err && <p className="error">{err}</p>}
+          <button className="primary" disabled={busy || !me.trim()}>{busy ? 'Joining…' : 'Join group'}</button>
+        </form>
+      ) : (
+        <CreateGroup me={me} onDone={onDone} />
+      )}
+    </div>
+  )
+}
+
+function CreateGroup({ me, onDone }) {
   const [name, setName] = useState('')
   const [size, setSize] = useState(3)
   const [vibe, setVibe] = useState('')
@@ -112,15 +174,16 @@ function CreateGroup({ onDone }) {
       .insert({ name: name.trim(), size: Number(size), vibe: vibe.trim(), photo_url })
       .select()
       .single()
+    if (error) { setBusy(false); return setErr(error.message) }
+    const j = await supabase.rpc('join_group', { join_code: data.code, display_name: me.trim() })
     setBusy(false)
-    if (error) return setErr(error.message)
+    if (j.error) return setErr(j.error.message)
     onDone(data)
   }
 
   return (
     <form className="card stack" onSubmit={submit}>
-      <h1>Who's out tonight?</h1>
-      <p className="muted">Set up your group. Other groups at your bar will see this.</p>
+      <p className="muted">Other groups at your bar will see this. You'll get a code to invite your friends.</p>
       <label>Group name
         <input value={name} onChange={e => setName(e.target.value)} placeholder="Soju Bros" maxLength={40} required />
       </label>
@@ -136,13 +199,35 @@ function CreateGroup({ onDone }) {
         <input type="file" accept="image/*" hidden onChange={e => setFile(e.target.files?.[0] || null)} />
       </label>
       {err && <p className="error">{err}</p>}
-      <button className="primary" disabled={busy}>{busy ? 'Saving…' : "Let's go"}</button>
+      <button className="primary" disabled={busy || !me.trim()}>{busy ? 'Saving…' : "Let's go"}</button>
     </form>
   )
 }
 
+function InviteCard({ group, members }) {
+  const [copied, setCopied] = useState(false)
+  const link = `${location.origin}/?join=${group.code}`
+  async function share() {
+    const text = `Join my group "${group.name}" on Pocha: ${link}`
+    if (navigator.share) { try { await navigator.share({ text }) } catch { /* cancelled */ } return }
+    await navigator.clipboard.writeText(text)
+    setCopied(true); setTimeout(() => setCopied(false), 1500)
+  }
+  if (!group.code) return null
+  return (
+    <div className="card invite">
+      <div>
+        <div className="muted small">Invite code</div>
+        <div className="code">{group.code}</div>
+        <div className="muted small">{members.map(m => m.display_name).join(', ') || 'Just you so far'}</div>
+      </div>
+      <button onClick={share}>{copied ? 'Copied!' : 'Invite friends'}</button>
+    </div>
+  )
+}
+
 /* ② Check in — FR-4, FR-5 */
-function CheckIn({ group, onDone }) {
+function CheckIn({ group, members, onDone }) {
   const [status, setStatus] = useState('idle') // idle | locating | none | error
   const [msg, setMsg] = useState('')
   const [venues, setVenues] = useState([])
@@ -186,6 +271,8 @@ function CheckIn({ group, onDone }) {
   }
 
   return (
+    <div className="stack">
+    <InviteCard group={group} members={members} />
     <div className="card stack">
       <h1>Where are you?</h1>
       <p className="muted">We use your location once to confirm your bar. We don't store it.</p>
@@ -200,11 +287,12 @@ function CheckIn({ group, onDone }) {
         ))}
       </div>
     </div>
+    </div>
   )
 }
 
 /* ③ Venue — FR-6..14 */
-function Venue({ group, setGroup, onOpenChat }) {
+function Venue({ group, members, setGroup, onOpenChat }) {
   const [venue, setVenue] = useState(null)
   const [others, setOthers] = useState([])
   const [pings, setPings] = useState([])
@@ -284,6 +372,8 @@ function Venue({ group, setGroup, onOpenChat }) {
         </button>
       </div>
 
+      <InviteCard group={group} members={members} />
+
       {!group.is_available && (
         <p className="hint">Switch on <b>Available</b> so other groups here can see and ping you.</p>
       )}
@@ -325,6 +415,7 @@ function Venue({ group, setGroup, onOpenChat }) {
                 <div>
                   <div><b>{g.name}</b> · {g.size}</div>
                   {g.vibe && <div className="muted small">“{g.vibe}”</div>}
+                  {g.members?.length > 0 && <div className="muted small">👥 {g.members.join(', ')}</div>}
                   <div className="small">{minsAgo(g.last_seen) ? <span className="muted">{minsAgo(g.last_seen)}</span> : <span className="live">● active now</span>}</div>
                 </div>
               </div>

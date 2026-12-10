@@ -81,3 +81,9 @@ button.link { border: none; color: var(--muted); padding: 8px; }
 .photo-pick { flex-direction: row; align-items: center; gap: 12px; cursor: pointer; color: var(--text); }
 .me-photo { cursor: pointer; }
 .live { color: var(--accent); }
+.tabs { display: flex; gap: 6px; background: var(--bg); padding: 4px; border-radius: 12px; }
+.tabs button { flex: 1; border: none; }
+.tabs button.on { background: var(--card); font-weight: 700; }
+.invite { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.code { font-family: ui-monospace, Menlo, monospace; font-size: 1.4rem; font-weight: 800; letter-spacing: .15em; color: var(--accent); }
+.code-input { font-family: ui-monospace, Menlo, monospace; letter-spacing: .2em; text-transform: uppercase; font-size: 1.2rem; }
