@@ -104,7 +104,7 @@ export default function App() {
   return (
     <div className="app">
       <header className="top">
-        <span className="logo">🍻 Pocha</span>
+        <span className="logo">pocha<span className="logo-dot">.</span></span>
         {group && <span className="me">{group.name} · {group.size}</span>}
       </header>
       {screen}
@@ -434,33 +434,41 @@ function Venue({ group, members, setGroup, onOpenChat }) {
         </div>
       )}
 
-      <div className="card stack">
-        <h2>Groups here now <span className="muted small">({others.length})</span></h2>
-        {others.length === 0 && <p className="muted">No other groups are available yet. Check back soon.</p>}
-        {others.map(g => {
-          const sent = sentTo[g.id]
-          return (
-            <div key={g.id} className="group-row">
-              <div className="who">
-                <Avatar g={g} size={56} />
-                <div>
-                  <div><b>{g.name}</b> · {g.size}</div>
-                  {g.vibe && <div className="muted small">“{g.vibe}”</div>}
-                  {g.members?.length > 0 && <div className="muted small">👥 {g.members.join(', ')}</div>}
-                  <div className="small">{minsAgo(g.last_seen) ? <span className="muted">{minsAgo(g.last_seen)}</span> : <span className="live">● active now</span>}</div>
+      <h2 className="section-title">Groups here now <span className="count">{others.length}</span></h2>
+      {others.length === 0 && (
+        <div className="card empty">
+          <div className="empty-emoji">👀</div>
+          <p>No other groups yet.<br />Invite friends or check back in a bit.</p>
+        </div>
+      )}
+      {others.map((g, i) => {
+        const sent = sentTo[g.id]
+        return (
+          <div key={g.id} className="profile-card">
+            <div className={'profile-photo grad-' + (i % 4)}>
+              {g.photo_url ? <img src={g.photo_url} alt="" /> : <span className="profile-emoji">🍻</span>}
+              <span className="chip">{minsAgo(g.last_seen) || '● active now'}</span>
+            </div>
+            <div className="profile-body">
+              <div className="profile-name">{g.name} <span className="size-pill">{g.size} ppl</span></div>
+              {g.vibe && <div className="vibe">“{g.vibe}”</div>}
+              {g.members?.length > 0 && (
+                <div className="bubbles">
+                  {g.members.slice(0, 5).map((m, k) => <span key={k} className={'bubble-av grad-' + ((i + k) % 4)}>{m[0]?.toUpperCase()}</span>)}
+                  <span className="muted small">{g.members.join(', ')}</span>
                 </div>
-              </div>
+              )}
               {sent?.status === 'accepted' ? (
-                <button onClick={() => onOpenChat(sent)}>Chat</button>
+                <button className="primary wide" onClick={() => onOpenChat(sent)}>💬 Open chat</button>
               ) : sent?.status === 'pending' ? (
-                <span className="muted small">Pinged…</span>
+                <button className="wide" disabled>Pinged ✨ waiting…</button>
               ) : (
-                <button className="primary" onClick={() => setPingTarget(g)}>Ping</button>
+                <button className="primary wide" onClick={() => setPingTarget(g)}>👋 Send a ping</button>
               )}
             </div>
-          )
-        })}
-      </div>
+          </div>
+        )
+      })}
 
       <button className="link" onClick={checkOut}>Check out</button>
 
