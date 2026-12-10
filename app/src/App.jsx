@@ -22,7 +22,7 @@ async function uploadPhoto(file) {
 
 function Avatar({ g, size = 48 }) {
   return g?.photo_url
-    ? <img className="avatar" src={g.photo_url} alt="" style={{ width: size, height: size }} />
+    ? <img className="avatar" loading="lazy" src={g.photo_url} alt="" style={{ width: size, height: size }} />
     : <div className="avatar ph" style={{ width: size, height: size }}>🍻</div>
 }
 
@@ -35,13 +35,13 @@ const normMembers = ms => (ms || []).map(m => (typeof m === 'string' ? { name: m
 function Face({ name, photo, size = 28, i = 0, ring }) {
   const style = { width: size, height: size, fontSize: size * 0.42 }
   return photo
-    ? <img className={'face' + (ring ? ' ring' : '')} src={photo} alt={name || ''} style={style} />
+    ? <img className={'face' + (ring ? ' ring' : '')} loading="lazy" src={photo} alt={name || ''} style={style} />
     : <span className={'face grad-' + (i % 4) + (ring ? ' ring' : '')} style={style}>{(name || '?')[0]?.toUpperCase()}</span>
 }
 
-function debounce(fn, ms = 400) {
-  let t
-  return () => { clearTimeout(t); t = setTimeout(fn, ms) }
+function throttle(fn, ms = 400) {
+  let t = null
+  return () => { if (t) return; t = setTimeout(() => { t = null; fn() }, ms) }
 }
 
 function minsAgo(ts) {
@@ -62,7 +62,8 @@ export default function App() {
     const { data: gid, error } = await supabase.rpc('my_group_id')
     if (error) throw error // don't fall through to "create a group" on a bad connection
     if (!gid) return setGroup(null)
-    const { data } = await supabase.from('groups').select('*').eq('id', gid).maybeSingle()
+    const { data, error: gErr } = await supabase.from('groups').select('*').eq('id', gid).maybeSingle()
+    if (gErr) throw gErr
     setGroup(data)
   }, [])
 
@@ -115,9 +116,14 @@ export default function App() {
 
   let screen
   if (loading) screen = <p className="center muted">Loading…</p>
-  else if (error) screen = <p className="center error">{error}</p>
+  else if (error) screen = (
+    <div className="card stack center">
+      <p className="error">Something went wrong: {error}</p>
+      <button className="primary" onClick={() => location.reload()}>Try again</button>
+    </div>
+  )
   else if (!group) screen = <Onboard onDone={setGroup} />
-  else if (!group.venue_id) screen = <CheckIn group={group} members={members} onDone={loadGroup} />
+  else if (!group.venue_id || Date.now() - new Date(group.checked_in_at) > 6 * 3600e3) screen = <CheckIn group={group} members={members} onDone={loadGroup} />
   else if (chatPing) screen = <Chat group={group} ping={chatPing} onBack={() => setChatPing(null)} />
   else screen = <Venue group={group} members={members} setGroup={setGroup} onOpenChat={setChatPing} />
 
@@ -192,10 +198,14 @@ function Onboard({ onDone }) {
   const [myFile, setMyFile] = useState(null)
   useEffect(() => { if (code) setMode('join') }, [])
 
-  // Upload my personal photo (if picked) → params for join_group
+  // Upload my personal photo once (cached), → params for join_group
+  const photoCache = useRef({ file: null, url: null })
   async function joinParams(join_code) {
     const params = { join_code, display_name: me.trim() }
-    if (myFile) params.photo_url = await uploadPhoto(myFile)
+    if (myFile) {
+      if (photoCache.current.file !== myFile) photoCache.current = { file: myFile, url: await uploadPhoto(myFile) }
+      params.photo_url = photoCache.current.url
+    }
     return params
   }
   useEffect(() => { localStorage.setItem('pocha_name', me) }, [me])
@@ -237,6 +247,7 @@ function Onboard({ onDone }) {
             <input value={code} onChange={e => setCode(e.target.value.toUpperCase())} placeholder="K7Q2MX9A" maxLength={8} required className="code-input" />
           </label>
           {err && <p className="error">{err}</p>}
+          {!me.trim() && <p className="muted small">Enter your name above first.</p>}
           <button className="primary" disabled={busy || !me.trim()}>{busy ? 'Joining…' : 'Join group'}</button>
         </form>
       ) : (
@@ -253,11 +264,15 @@ function CreateGroup({ me, joinParams, onDone }) {
   const [file, setFile] = useState(null)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
+  const created = useRef(null) // group created on a previous attempt whose join failed
 
   async function submit(e) {
     e.preventDefault()
     setBusy(true)
     setErr('')
+    // Upload my personal photo first, so a failed upload never leaves a group behind
+    try { await joinParams('') } catch (e2) { setBusy(false); return setErr('Photo upload failed: ' + e2.message) }
+    if (created.current) return finishJoin(created.current)
     let photo_url = null
     if (file) {
       try { photo_url = await uploadPhoto(file) } catch (e) { setBusy(false); return setErr('Photo upload failed: ' + e.message) }
@@ -268,6 +283,11 @@ function CreateGroup({ me, joinParams, onDone }) {
       .select()
       .single()
     if (error) { setBusy(false); return setErr(error.message) }
+    created.current = data
+    return finishJoin(data)
+  }
+
+  async function finishJoin(data) {
     const inv = await supabase.from('group_invites').select('code').eq('group_id', data.id).single()
     if (inv.error) { setBusy(false); return setErr(inv.error.message) }
     let params
@@ -296,6 +316,7 @@ function CreateGroup({ me, joinParams, onDone }) {
         <input type="file" accept="image/*" hidden onChange={e => setFile(e.target.files?.[0] || null)} />
       </label>
       {err && <p className="error">{err}</p>}
+      {!me.trim() && <p className="muted small">Enter your name above first.</p>}
       <button className="primary" disabled={busy || !me.trim()}>{busy ? 'Saving…' : "Let's go"}</button>
     </form>
   )
@@ -391,6 +412,7 @@ function CheckIn({ group, members, onDone }) {
   async function pick(venueId) {
     await supabase.from('groups')
       .update({ venue_id: venueId, checked_in_at: new Date().toISOString(), is_available: true }).eq('id', group.id)
+    history.replaceState(null, '', location.pathname) // so "Check out" doesn't auto-check back in
     onDone()
   }
 
@@ -430,6 +452,7 @@ function Venue({ group, members, setGroup, onOpenChat }) {
   const [pings, setPings] = useState([])
   const [pingTarget, setPingTarget] = useState(null)
   const [peopleOf, setPeopleOf] = useState(null)
+  const [actErr, setActErr] = useState('')
 
   const loadOthers = useCallback(async () => {
     const { data } = await supabase.rpc('venue_groups', { v: group.venue_id })
@@ -445,13 +468,16 @@ function Venue({ group, members, setGroup, onOpenChat }) {
     supabase.from('venues').select('*').eq('id', group.venue_id).single().then(({ data }) => setVenue(data))
     loadOthers()
     loadPings()
-    const others = debounce(loadOthers), pingsD = debounce(loadPings)
+    // Jittered so 380 phones don't all refetch in the same instant
+    const others = throttle(loadOthers, 3000 + Math.random() * 4000), pingsD = throttle(loadPings, 400)
     const ch = supabase
       .channel('venue-' + group.id)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'groups', filter: `venue_id=eq.${group.venue_id}` }, others)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'pings' }, pingsD) // RLS: only my pings arrive
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'pings', filter: `to_group=eq.${group.id}` }, pingsD)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'pings', filter: `from_group=eq.${group.id}` }, pingsD)
       .subscribe()
-    const t = setInterval(loadOthers, 60000) // drop groups that went quiet / checked out
+    // Fallback if realtime is unavailable (free-plan connection cap): poll groups + pings
+    const t = setInterval(() => { loadOthers(); loadPings() }, 15000 + Math.random() * 5000)
     // Phones drop the live connection when locked: catch up on unlock
     const onVis = () => { if (document.visibilityState === 'visible') { loadOthers(); loadPings() } }
     document.addEventListener('visibilitychange', onVis)
@@ -482,7 +508,8 @@ function Venue({ group, members, setGroup, onOpenChat }) {
 
   async function respond(ping, accept) {
     const { error } = await supabase.rpc('respond_ping', { ping_id: ping.id, accept })
-    if (error) return alertInline(error.message)
+    if (error) { setActErr("Couldn't respond: " + error.message); return loadPings() }
+    setActErr('')
     await loadPings()
     if (accept) onOpenChat({ ...ping, status: 'accepted' })
   }
@@ -514,6 +541,8 @@ function Venue({ group, members, setGroup, onOpenChat }) {
       </div>
 
       <InviteCard group={group} members={members} />
+
+      {actErr && <p className="error">{actErr}</p>}
 
       {!group.is_available && (
         <p className="hint">Switch on <b>Available</b> so other groups here can see and ping you.</p>
@@ -556,7 +585,7 @@ function Venue({ group, members, setGroup, onOpenChat }) {
         return (
           <div key={g.id} className="profile-card">
             <div className={'profile-photo grad-' + (i % 4)}>
-              {g.photo_url ? <img src={g.photo_url} alt="" /> : <span className="profile-emoji">🍻</span>}
+              {g.photo_url ? <img loading="lazy" src={g.photo_url} alt="" /> : <span className="profile-emoji">🍻</span>}
               <span className="chip">{minsAgo(g.last_seen) || '● active now'}</span>
             </div>
             <div className="profile-body">
@@ -589,7 +618,7 @@ function Venue({ group, members, setGroup, onOpenChat }) {
             <div className="people-grid">
               {normMembers(peopleOf.members).map((m, k) => (
                 <div key={k} className="person">
-                  {m.photo_url ? <img src={m.photo_url} alt="" /> : <div className={'person-ph grad-' + (k % 4)}>{(m.name || '?')[0]?.toUpperCase()}</div>}
+                  {m.photo_url ? <img loading="lazy" src={m.photo_url} alt="" /> : <div className={'person-ph grad-' + (k % 4)}>{(m.name || '?')[0]?.toUpperCase()}</div>}
                   <div className="person-name">{m.name}</div>
                 </div>
               ))}
@@ -606,9 +635,6 @@ function Venue({ group, members, setGroup, onOpenChat }) {
   )
 }
 
-function alertInline(msg) {
-  console.warn(msg)
-}
 
 function PingSheet({ group, target, onClose }) {
   const [note, setNote] = useState('')
@@ -657,13 +683,14 @@ function Chat({ group, ping, onBack }) {
     load()
     const onVis = () => { if (document.visibilityState === 'visible') load() }
     document.addEventListener('visibilitychange', onVis)
+    const poll = setInterval(load, 4000) // fallback if realtime is unavailable
     const ch = supabase
       .channel('chat-' + ping.id)
       .on('postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'messages', filter: `ping_id=eq.${ping.id}` },
         payload => setMessages(m => (m.some(x => x.id === payload.new.id) ? m : [...m, payload.new])))
       .subscribe()
-    return () => { supabase.removeChannel(ch); document.removeEventListener('visibilitychange', onVis) }
+    return () => { supabase.removeChannel(ch); clearInterval(poll); document.removeEventListener('visibilitychange', onVis) }
   }, [ping.id])
 
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }) }, [messages])
