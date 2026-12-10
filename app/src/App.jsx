@@ -2,7 +2,34 @@ import { useEffect, useState, useCallback, useRef } from 'react'
 import { supabase } from './supabase'
 
 const PING_SELECT =
-  '*, from_g:groups!pings_from_group_fkey(id,name,size,vibe), to_g:groups!pings_to_group_fkey(id,name,size,vibe)'
+  '*, from_g:groups!pings_from_group_fkey(id,name,size,vibe,photo_url), to_g:groups!pings_to_group_fkey(id,name,size,vibe,photo_url)'
+
+// Downscale to max 800px JPEG, upload to Storage under <uid>/, return public URL
+async function uploadPhoto(file) {
+  const img = await createImageBitmap(file)
+  const scale = Math.min(1, 800 / Math.max(img.width, img.height))
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.round(img.width * scale)
+  canvas.height = Math.round(img.height * scale)
+  canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height)
+  const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.82))
+  const { data: { user } } = await supabase.auth.getUser()
+  const path = `${user.id}/${Date.now()}.jpg`
+  const { error } = await supabase.storage.from('group-photos').upload(path, blob, { contentType: 'image/jpeg' })
+  if (error) throw error
+  return supabase.storage.from('group-photos').getPublicUrl(path).data.publicUrl
+}
+
+function Avatar({ g, size = 48 }) {
+  return g?.photo_url
+    ? <img className="avatar" src={g.photo_url} alt="" style={{ width: size, height: size }} />
+    : <div className="avatar ph" style={{ width: size, height: size }}>🍻</div>
+}
+
+function minsAgo(ts) {
+  const m = Math.floor((Date.now() - new Date(ts).getTime()) / 60000)
+  return m < 2 ? null : `${m} min ago`
+}
 
 export default function App() {
   const [loading, setLoading] = useState(true)
@@ -33,6 +60,17 @@ export default function App() {
     })()
   }, [loadGroup])
 
+  // Heartbeat: "still here" every 30 s while the app is open (hides stale groups after 15 min)
+  const groupId = group?.id
+  useEffect(() => {
+    if (!groupId) return
+    const beat = () => { if (document.visibilityState === 'visible') supabase.rpc('heartbeat') }
+    beat()
+    const t = setInterval(beat, 30000)
+    document.addEventListener('visibilitychange', beat)
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', beat) }
+  }, [groupId])
+
   let screen
   if (loading) screen = <p className="center muted">Loading…</p>
   else if (error) screen = <p className="center error">{error}</p>
@@ -57,6 +95,7 @@ function CreateGroup({ onDone }) {
   const [name, setName] = useState('')
   const [size, setSize] = useState(3)
   const [vibe, setVibe] = useState('')
+  const [file, setFile] = useState(null)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
 
@@ -64,9 +103,13 @@ function CreateGroup({ onDone }) {
     e.preventDefault()
     setBusy(true)
     setErr('')
+    let photo_url = null
+    if (file) {
+      try { photo_url = await uploadPhoto(file) } catch (e) { setBusy(false); return setErr('Photo upload failed: ' + e.message) }
+    }
     const { data, error } = await supabase
       .from('groups')
-      .insert({ name: name.trim(), size: Number(size), vibe: vibe.trim() })
+      .insert({ name: name.trim(), size: Number(size), vibe: vibe.trim(), photo_url })
       .select()
       .single()
     setBusy(false)
@@ -86,6 +129,11 @@ function CreateGroup({ onDone }) {
       </label>
       <label>Vibe
         <input value={vibe} onChange={e => setVibe(e.target.value)} placeholder="first round on us" maxLength={80} />
+      </label>
+      <label className="photo-pick">
+        {file ? <img className="avatar" src={URL.createObjectURL(file)} alt="" style={{ width: 64, height: 64 }} /> : <div className="avatar ph" style={{ width: 64, height: 64 }}>📸</div>}
+        <span>{file ? 'Change group photo' : 'Add a group photo (helps others find you)'}</span>
+        <input type="file" accept="image/*" hidden onChange={e => setFile(e.target.files?.[0] || null)} />
       </label>
       {err && <p className="error">{err}</p>}
       <button className="primary" disabled={busy}>{busy ? 'Saving…' : "Let's go"}</button>
@@ -163,15 +211,9 @@ function Venue({ group, setGroup, onOpenChat }) {
   const [pingTarget, setPingTarget] = useState(null)
 
   const loadOthers = useCallback(async () => {
-    const { data } = await supabase
-      .from('groups')
-      .select('*')
-      .eq('venue_id', group.venue_id)
-      .eq('is_available', true)
-      .neq('id', group.id)
-      .order('checked_in_at', { ascending: false })
+    const { data } = await supabase.rpc('venue_groups', { v: group.venue_id })
     setOthers(data || [])
-  }, [group.venue_id, group.id])
+  }, [group.venue_id])
 
   const loadPings = useCallback(async () => {
     const { data } = await supabase.from('pings').select(PING_SELECT).order('created_at', { ascending: false })
@@ -187,8 +229,19 @@ function Venue({ group, setGroup, onOpenChat }) {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'groups' }, loadOthers)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'pings' }, loadPings)
       .subscribe()
-    return () => { supabase.removeChannel(ch) }
+    const t = setInterval(loadOthers, 60000) // drop groups that went quiet
+    return () => { supabase.removeChannel(ch); clearInterval(t) }
   }, [group.venue_id, group.id, loadOthers, loadPings])
+
+  async function changePhoto(e) {
+    const f = e.target.files?.[0]
+    if (!f) return
+    try {
+      const photo_url = await uploadPhoto(f)
+      const { data } = await supabase.from('groups').update({ photo_url }).eq('id', group.id).select().single()
+      if (data) setGroup(data)
+    } catch (err) { console.warn(err) }
+  }
 
   async function toggleAvailable() {
     const { data } = await supabase
@@ -218,7 +271,11 @@ function Venue({ group, setGroup, onOpenChat }) {
   return (
     <div className="stack">
       <div className="card venue-head">
-        <div>
+        <label className="me-photo" title="Change group photo">
+          <Avatar g={group} size={52} />
+          <input type="file" accept="image/*" hidden onChange={changePhoto} />
+        </label>
+        <div style={{ flex: 1 }}>
           <div className="muted small">You're at</div>
           <h1>{venue?.name || '…'}</h1>
         </div>
@@ -233,7 +290,7 @@ function Venue({ group, setGroup, onOpenChat }) {
 
       {incoming.map(p => (
         <div key={p.id} className="card ping-in">
-          <div>🔔 <b>{p.from_g?.name}</b> · {p.from_g?.size} pinged you</div>
+          <div className="who"><Avatar g={p.from_g} size={44} /><div>🔔 <b>{p.from_g?.name}</b> · {p.from_g?.size} pinged you</div></div>
           {p.note && <div className="note">“{p.note}”</div>}
           <div className="actions">
             <button className="primary" onClick={() => respond(p, true)}>Accept</button>
@@ -248,8 +305,8 @@ function Venue({ group, setGroup, onOpenChat }) {
           {matches.map(p => {
             const other = p.from_group === group.id ? p.to_g : p.from_g
             return (
-              <button key={p.id} className="row-btn" onClick={() => onOpenChat(p)}>
-                💬 {other?.name} · {other?.size}
+              <button key={p.id} className="row-btn who" onClick={() => onOpenChat(p)}>
+                <Avatar g={other} size={36} /> 💬 {other?.name} · {other?.size}
               </button>
             )
           })}
@@ -263,9 +320,13 @@ function Venue({ group, setGroup, onOpenChat }) {
           const sent = sentTo[g.id]
           return (
             <div key={g.id} className="group-row">
-              <div>
-                <div><b>{g.name}</b> · {g.size}</div>
-                {g.vibe && <div className="muted small">“{g.vibe}”</div>}
+              <div className="who">
+                <Avatar g={g} size={56} />
+                <div>
+                  <div><b>{g.name}</b> · {g.size}</div>
+                  {g.vibe && <div className="muted small">“{g.vibe}”</div>}
+                  <div className="small">{minsAgo(g.last_seen) ? <span className="muted">{minsAgo(g.last_seen)}</span> : <span className="live">● active now</span>}</div>
+                </div>
               </div>
               {sent?.status === 'accepted' ? (
                 <button onClick={() => onOpenChat(sent)}>Chat</button>
@@ -356,6 +417,7 @@ function Chat({ group, ping, onBack }) {
     <div className="chat">
       <div className="chat-head">
         <button className="link" onClick={onBack}>← Back</button>
+        <Avatar g={other} size={36} />
         <b>{other?.name} · {other?.size}</b>
       </div>
       <div className="chat-body">
