@@ -54,6 +54,9 @@ export default function App() {
   const [group, setGroup] = useState(null)
   const [chatPing, setChatPing] = useState(null)
   const [error, setError] = useState('')
+  // First visit shows the intro page; "Enter" remembers the choice on this device
+  const [entered, setEntered] = useState(() => !!localStorage.getItem('pocha_entered'))
+  const enter = () => { localStorage.setItem('pocha_entered', '1'); setEntered(true) }
 
   const loadGroup = useCallback(async () => {
     const { data: gid, error } = await supabase.rpc('my_group_id')
@@ -108,6 +111,8 @@ export default function App() {
     return () => { supabase.removeChannel(ch) }
   }, [groupId])
 
+  if (!entered) return <Intro onEnter={enter} />
+
   let screen
   if (loading) screen = <p className="center muted">Loading…</p>
   else if (error) screen = <p className="center error">{error}</p>
@@ -119,10 +124,60 @@ export default function App() {
   return (
     <div className="app">
       <header className="top">
-        <span className="logo">pocha<span className="logo-dot">.</span></span>
+        <button className="logo logo-btn" title="What is Pocha?" onClick={() => setEntered(false)}>pocha<span className="logo-dot">.</span></button>
         {group && <span className="me">{group.name} · {group.size}</span>}
       </header>
       {screen}
+    </div>
+  )
+}
+
+/* ⓪ Intro — what Pocha is, shown before the app on a first visit.
+   Drop a video at app/public/intro.mp4 and it plays in the stage; until then the animated demo shows. */
+function Intro({ onEnter }) {
+  const [videoReady, setVideoReady] = useState(false)
+  const invited = new URLSearchParams(location.search).has('join')
+  return (
+    <div className="app intro">
+      <span className="logo">pocha<span className="logo-dot">.</span></span>
+
+      <div className="intro-stage">
+        <div className="intro-demo" aria-hidden="true">
+          <span className="chip">● Soju House · right now</span>
+          <div className="demo-card demo-b">
+            <div className="bubbles"><Face name="S" size={26} i={0} ring /><Face name="A" size={26} i={2} ring /><Face name="J" size={26} i={3} ring /></div>
+            <div><b>Sunday Scaries</b><div className="muted small">“celebrating a birthday”</div></div>
+          </div>
+          <div className="demo-card demo-a">
+            <div className="bubbles"><Face name="M" size={26} i={1} ring /><Face name="D" size={26} i={3} ring /><Face name="K" size={26} i={0} ring /></div>
+            <div><b>Soju Bros</b><div className="muted small">“first round on us”</div></div>
+          </div>
+          <div className="demo-ping">👋 Join us for a round?</div>
+          <div className="demo-match">Matched 🎉</div>
+        </div>
+        <video
+          className={'intro-video' + (videoReady ? ' on' : '')}
+          src="/intro.mp4" autoPlay muted loop playsInline preload="auto"
+          onCanPlay={() => setVideoReady(true)} onError={() => setVideoReady(false)}
+        />
+      </div>
+
+      <div className="intro-copy">
+        <h1>Meet the table<br />next to you.</h1>
+        <p className="muted">
+          In Korea, a <i>hunting pocha</i> is a bar built for meeting other groups. Pocha turns any bar into one.
+        </p>
+        <ol className="intro-steps">
+          <li><span>1</span>Check in at your bar with your friends</li>
+          <li><span>2</span>See which groups there are open to meeting</li>
+          <li><span>3</span>Send a ping. If they accept, chat and go say hi</li>
+        </ol>
+      </div>
+
+      <div className="intro-cta">
+        <button className="primary wide" onClick={onEnter}>{invited ? 'Join your friends →' : 'Enter →'}</button>
+        <p className="muted small">Free · no account needed · only groups who opt in are shown</p>
+      </div>
     </div>
   )
 }
