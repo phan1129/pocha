@@ -71,7 +71,7 @@ export default function App() {
   const groupId = group?.id
   useEffect(() => {
     if (!groupId) return
-    const beat = () => { if (document.visibilityState === 'visible') supabase.rpc('heartbeat') }
+    const beat = () => { if (document.visibilityState === 'visible') supabase.rpc('heartbeat').then(() => {}) }
     beat()
     const t = setInterval(beat, 30000)
     document.addEventListener('visibilitychange', beat)
