@@ -226,6 +226,7 @@ function Onboard({ onDone }) {
     <div className="stack">
       <div className="card stack">
         <h1>Who's out tonight?</h1>
+        <p className="muted">Like a Korean <b>hunting pocha</b>, at any bar: check in with your friends, see which groups here are open to meeting, and send a ping 👋</p>
         <label className="me-pick">
           {myFile
             ? <img className="face ring" src={URL.createObjectURL(myFile)} alt="" style={{ width: 84, height: 84 }} />
