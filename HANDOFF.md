@@ -9,10 +9,11 @@ Pocha is built and live at https://pocha-ashen.vercel.app. It's a "hunting pocha
 3. Optional: to make the repo public for judges, run `gh repo edit phan1129/pocha --visibility public --accept-visibility-change-consequences`.
 
 ## My next task
-Run a quick independent review of the app (start with the P1 items in `BACKLOG.md`), then plan the new feature Patrick picks. Plan before building.
+Build the soju-bet memory game on branch `feature/soju-game` by following `PLAN-soju-game.md`: write `supabase/006_soju_game.sql` first and get it reviewed (RLS and `flip_card`) before any app code. Don't touch `main`; it's the frozen Builder Day submission.
 
-## Open decisions
-- **Next feature?** A) Match celebration plus unread markers (recommended: biggest effect on the demo, app-only) · B) Leave/switch group · C) Server-side lockdown of group rows (P1 security) · D) Something new from Patrick
+## Decided (2026-12-10)
+- Next feature: a soju-bet 4×4 memory game in the matched chat. A match gives another turn, the accepting group goes first, bets are presets plus custom text, and first to 4 wins.
+- Work happens on `feature/soju-game`; merge to `main` only after tests and a two-device play test.
 
 ## How to work on it
 - Config: `app/.env.local` (git-ignored) holds `VITE_SUPABASE_URL` and the publishable key.
