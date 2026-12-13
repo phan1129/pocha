@@ -8,9 +8,31 @@
     <meta name="description" content="Turn any bar into a Korean hunting pocha. Check in with your friends by GPS, see which groups at your bar are open to meeting, send a ping, and chat when they accept. Built on Supabase Auth, Postgres + RLS, Realtime and Storage." />
     <meta property="og:title" content="Pocha · Korean hunting pocha for any bar" />
     <meta property="og:description" content="Check in with your friends, see which groups at your bar are open to meeting, send a ping, chat when they accept." />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://pocha-ashen.vercel.app/" />
+    <meta property="og:image" content="https://pocha-ashen.vercel.app/og.jpg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="https://pocha-ashen.vercel.app/og.jpg" />
+    <meta name="theme-color" content="#120b1a" />
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <!-- Static first paint: shown until the app mounts, so previews and screenshots are never blank -->
+      <div id="shell" style="position:fixed;inset:0;background:#120b1a url(/og.jpg) center/cover no-repeat;color:#fff;font-family:Georgia,serif">
+        <div style="position:absolute;inset:0;background:linear-gradient(to bottom,rgba(18,11,26,.35),rgba(18,11,26,.15) 40%,rgba(18,11,26,.92))"></div>
+        <div style="position:absolute;top:16px;left:20px;font-size:1.6rem;font-weight:700">pocha<span style="color:#ff4fa3">.</span></div>
+        <div style="position:absolute;left:24px;right:24px;bottom:36px">
+          <div style="font-size:2.4rem;line-height:1.1;font-weight:700">Meet the table<br />next to you.</div>
+          <div style="margin-top:10px;font:400 1.05rem/1.4 system-ui,sans-serif;color:rgba(255,255,255,.78)">Pocha turns any bar into a place to meet the group at the next table.</div>
+        </div>
+      </div>
+    </div>
+    <script>
+      // Returning users go straight to the app: skip the intro shell so it doesn't flash
+      try { if (localStorage.getItem('pocha_entered')) document.getElementById('shell').remove() } catch (e) {}
+    </script>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>
