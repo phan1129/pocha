@@ -138,51 +138,105 @@ export default function App() {
   )
 }
 
-/* ⓪ Intro — what Pocha is, shown before the app on a first visit.
-   Drop a video at app/public/intro.mp4 and it plays in the stage; until then the animated demo shows. */
+/* ⓪ Intro — shown before the app on a first visit, in two steps:
+   1. the video (app/public/intro.mp4; the animated demo shows if it can't load)
+   2. when and how to use Pocha, then Enter */
 function Intro({ onEnter }) {
-  const [videoReady, setVideoReady] = useState(false)
+  const [step, setStep] = useState(0)
   const invited = new URLSearchParams(location.search).has('join')
+  const enterLabel = invited ? 'Join your friends →' : 'Enter →'
+  return step === 0
+    ? <IntroFilm onNext={() => setStep(1)} />
+    : <IntroHow onBack={() => setStep(0)} onEnter={onEnter} enterLabel={enterLabel} />
+}
+
+function IntroFilm({ onNext }) {
+  const ref = useRef(null)
+  const [ready, setReady] = useState(false)     // video can be shown
+  const [stalled, setStalled] = useState(false) // phone blocked autoplay: show a play button
+  const play = () => ref.current?.play().then(() => setStalled(false)).catch(() => setStalled(true))
+
+  useEffect(() => {
+    const v = ref.current
+    if (!v) return
+    v.muted = true // phones only autoplay muted video, and React doesn't write the attribute
+    play()
+    const t = setTimeout(() => { if (v.paused) setStalled(true) }, 1500)
+    return () => clearTimeout(t)
+  }, [])
+
   return (
-    <div className="app intro">
-      <span className="logo">pocha<span className="logo-dot">.</span></span>
-
-      <div className="intro-stage">
-        <div className="intro-demo" aria-hidden="true">
-          <span className="chip">● Soju House · right now</span>
-          <div className="demo-card demo-b">
-            <div className="bubbles"><Face name="S" size={26} i={0} ring /><Face name="A" size={26} i={2} ring /><Face name="J" size={26} i={3} ring /></div>
-            <div><b>Sunday Scaries</b><div className="muted small">“celebrating a birthday”</div></div>
+    <div className="intro-dark">
+      <div className="intro-film">
+        <div className="intro-stage" onClick={play}>
+          <div className="intro-demo" aria-hidden="true">
+            <span className="chip">● Soju House · right now</span>
+            <div className="demo-card demo-b">
+              <div className="bubbles"><Face name="S" size={26} i={0} ring /><Face name="A" size={26} i={2} ring /><Face name="J" size={26} i={3} ring /></div>
+              <div><b>Sunday Scaries</b><div className="muted small">“celebrating a birthday”</div></div>
+            </div>
+            <div className="demo-card demo-a">
+              <div className="bubbles"><Face name="M" size={26} i={1} ring /><Face name="D" size={26} i={3} ring /><Face name="K" size={26} i={0} ring /></div>
+              <div><b>Soju Bros</b><div className="muted small">“first round on us”</div></div>
+            </div>
+            <div className="demo-ping">👋 Join us for a round?</div>
+            <div className="demo-match">Matched 🎉</div>
           </div>
-          <div className="demo-card demo-a">
-            <div className="bubbles"><Face name="M" size={26} i={1} ring /><Face name="D" size={26} i={3} ring /><Face name="K" size={26} i={0} ring /></div>
-            <div><b>Soju Bros</b><div className="muted small">“first round on us”</div></div>
-          </div>
-          <div className="demo-ping">👋 Join us for a round?</div>
-          <div className="demo-match">Matched 🎉</div>
+          <video
+            ref={ref} className={'intro-video' + (ready ? ' on' : '')}
+            src="/intro.mp4" poster="/intro.jpg" autoPlay muted loop playsInline preload="auto"
+            onLoadedMetadata={() => setReady(true)} onPlaying={() => { setReady(true); setStalled(false) }}
+            onError={() => { setReady(false); setStalled(false) }}
+          />
+          {ready && stalled && <span className="intro-play" aria-label="Play video">▶</span>}
+          <span className="logo intro-logo">pocha<span className="logo-dot">.</span></span>
         </div>
-        <video
-          className={'intro-video' + (videoReady ? ' on' : '')}
-          src="/intro.mp4" autoPlay muted loop playsInline preload="auto"
-          onCanPlay={() => setVideoReady(true)} onError={() => setVideoReady(false)}
-        />
+        <div className="intro-film-copy">
+          <h1>Meet the table<br />next to you.</h1>
+          <p>Pocha turns any bar into a place to meet the group at the next table.</p>
+        </div>
+        <div className="intro-film-cta">
+          <button className="wide" onClick={onNext}>See how it works →</button>
+        </div>
       </div>
+    </div>
+  )
+}
 
-      <div className="intro-copy">
-        <h1>Meet the table<br />next to you.</h1>
-        <p className="muted">
-          In Korea, a <i>hunting pocha</i> is a bar built for meeting other groups. Pocha turns any bar into one.
-        </p>
-        <ol className="intro-steps">
-          <li><span>1</span>Check in at your bar with your friends</li>
-          <li><span>2</span>See which groups there are open to meeting</li>
-          <li><span>3</span>Send a ping. If they accept, chat and go say hi</li>
-        </ol>
+function IntroHow({ onBack, onEnter, enterLabel }) {
+  return (
+    <div className="app intro-how">
+      <header className="top">
+        <span className="logo">pocha<span className="logo-dot">.</span></span>
+        <button className="link" onClick={onBack}>← Back</button>
+      </header>
+
+      <div className="stack">
+        <div className="card when">
+          <div className="when-label">When to use it</div>
+          <p className="vibe">You're out with friends at a bar or restaurant, and you'd be up for meeting another group.</p>
+        </div>
+
+        <h2 className="section-title">How it works</h2>
+        <div className="card how-step">
+          <span className="how-num">1</span>
+          <div><b>Check in at your bar</b><p className="muted">Create your group and check in. Friends join with your invite code.</p></div>
+        </div>
+        <div className="card how-step">
+          <span className="how-num">2</span>
+          <div><b>See who's open to meeting</b><p className="muted">Browse the groups at the same bar who switched on Available.</p></div>
+        </div>
+        <div className="card how-step">
+          <span className="how-num">3</span>
+          <div><b>Ping, match, say hi</b><p className="muted">Send a ping. If they accept, a chat opens so you can find each other.</p></div>
+        </div>
+
+        <p className="muted small how-note">Nobody sees your group unless you're Available, and a chat only opens when both sides say yes.</p>
       </div>
 
       <div className="intro-cta">
-        <button className="primary wide" onClick={onEnter}>{invited ? 'Join your friends →' : 'Enter →'}</button>
-        <p className="muted small">Free · no account needed · only groups who opt in are shown</p>
+        <button className="primary wide" onClick={onEnter}>{enterLabel}</button>
+        <p className="muted small">Free · no account needed</p>
       </div>
     </div>
   )
