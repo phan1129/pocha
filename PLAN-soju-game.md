@@ -1,5 +1,7 @@
 # Plan: Soju-bet memory game in chat
 
+> **Update 2026-12-14:** this is now **phase 3** of `ROADMAP.md`, after personal profiles and one-night groups. Migration `006` goes to profiles, so this game's migration number is assigned when it is built; read `006_soju_game.sql` below as "the next free number". Re-check the design against whatever phases 1 and 2 changed (`my_group_id()`, group lifetime) before building.
+
 Branch: `feature/soju-game`. `main` stays frozen as the Builder Day submission until this is reviewed and tested.
 
 ## The game
